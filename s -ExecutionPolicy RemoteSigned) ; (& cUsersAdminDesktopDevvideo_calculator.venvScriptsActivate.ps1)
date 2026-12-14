@@ -1,0 +1,55 @@
+warning: in the working copy of 'apps/calculators/models.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'apps/calculators/tests/test_talking_flyer_customer.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'apps/calculators/urls.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'apps/calculators/views.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'apps/pricing/admin.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'apps/pricing/contracts.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'apps/pricing/engines/production_cost.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'apps/pricing/management/commands/populate_researched_catalogue.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'apps/pricing/models.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'apps/pricing/services.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'apps/pricing/tests/test_calculator_contracts.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'apps/pricing/tests/test_cost_engine.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'apps/pricing/tests/test_video_generation_customer.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'apps/pricing/urls.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'apps/pricing/views.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'apps/video_registry/models.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'apps/video_registry/services.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'apps/video_registry/tests/test_registry.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'apps/video_registry/views.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'build.sh', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'docs/DOMAIN_CONTRACTS.md', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'static/css/talking_flyer.css', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'static/css/video_generation.css', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'static/js/production_cost.js', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'static/js/talking_flyer.js', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'templates/calculators/talking_flyer.html', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'templates/pricing/cost_test.html', LF will be replaced by CRLF the next time Git touches it
+ apps/calculators/models.py                         | 121 [32m+++++[m
+ .../tests/test_talking_flyer_customer.py           | 286 [32m+++++++++++[m[31m-[m
+ apps/calculators/urls.py                           |   2 [32m+[m
+ apps/calculators/views.py                          | 165 [32m++++++[m[31m-[m
+ apps/pricing/admin.py                              |  12 [32m+[m[31m-[m
+ apps/pricing/contracts.py                          |  61 [32m++[m[31m-[m
+ apps/pricing/engines/production_cost.py            | 263 [32m+++++++++[m[31m--[m
+ .../commands/populate_researched_catalogue.py      | 485 [32m++++++++++++++++++++[m[31m-[m
+ apps/pricing/models.py                             | 119 [32m++++[m[31m-[m
+ apps/pricing/services.py                           | 416 [32m++++++++++++++++[m[31m--[m
+ apps/pricing/tests/test_calculator_contracts.py    |  13 [32m+[m
+ apps/pricing/tests/test_cost_engine.py             |  79 [32m++++[m
+ .../tests/test_video_generation_customer.py        | 222 [32m+++++++++[m[31m-[m
+ apps/pricing/urls.py                               |   3 [32m+[m[31m-[m
+ apps/pricing/views.py                              |  80 [32m+++[m[31m-[m
+ apps/video_registry/models.py                      |  29 [32m+[m[31m-[m
+ apps/video_registry/services.py                    | 102 [32m++++[m[31m-[m
+ apps/video_registry/tests/test_registry.py         |  19 [32m+[m
+ apps/video_registry/views.py                       |  11 [32m+[m[31m-[m
+ build.sh                                           |   8 [32m+[m[31m-[m
+ docs/DOMAIN_CONTRACTS.md                           |  26 [32m++[m
+ static/css/talking_flyer.css                       |  10 [32m+[m[31m-[m
+ static/css/video_generation.css                    |   1 [32m+[m
+ static/js/production_cost.js                       | 443 [32m++++++++++++++++[m[31m---[m
+ static/js/talking_flyer.js                         | 390 [32m++++++++++++++[m[31m---[m
+ templates/calculators/talking_flyer.html           |  99 [32m+++[m[31m--[m
+ templates/pricing/cost_test.html                   |  91 [32m++[m[31m--[m
+ 27 files changed, 3233 insertions(+), 323 deletions(-)
