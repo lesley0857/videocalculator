@@ -31,6 +31,7 @@ class Command(BaseCommand):
 
         self.stdout.write('Database connection, migrations, and production tool schema verified.')
         try:
+            call_command('import_local_catalogue', stdout=self.stdout, stderr=self.stderr)
             call_command('populate_researched_catalogue', apply=True, stdout=self.stdout, stderr=self.stderr)
         except Exception as exc:
             raise CommandError(f'Initial catalogue seeding failed: {exc}') from exc

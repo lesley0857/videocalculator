@@ -21,7 +21,9 @@ class SeedInitialDataTests(TestCase):
         project = Project.objects.create(owner=user, name='Existing project')
         estimate = CostEstimate.objects.create(owner=user, project=project, inputs={'keep': True}, result={'total': 10})
 
-        call_command('seed_initial_data', noinput=True, stdout=StringIO())
+        output = StringIO()
+        call_command('seed_initial_data', noinput=True, stdout=output)
+        self.assertIn('Local catalogue merged:', output.getvalue())
         plan = SubscriptionPlan.objects.get(slug='chatgpt-plus-us')
         self.assertEqual(plan.subscription_price, Decimal('20.00000000'))
         SubscriptionPlan.objects.filter(pk=plan.pk).update(subscription_price='123.00000000', is_active=True)
