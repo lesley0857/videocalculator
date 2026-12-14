@@ -1,19 +1,23 @@
 {% extends 'base.html' %}
 {% load static %}
 {% block title %}Talking Flyer Calculator{% endblock %}
-{% block extra_head %}<link rel="stylesheet" href="{% static 'css/talking_flyer.css' %}">{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{% static 'css/talking_flyer.css' %}"><link rel="stylesheet" href="{% static 'css/production_workflow.css' %}">{% endblock %}
 {% block content %}
 <section class="tf-wrap" id="talking-flyer-calculator"
   data-narration-url="{% url 'calculators:narration-calculate-api' %}"
   data-clip-url="{% url 'calculators:clip-planner-calculate-api' %}"
   data-estimate-url="{% url 'pricing:estimate' %}"
   data-save-url="{% url 'calculators:talking-flyer-save-prepare' %}"
+  data-requirements-url="{% url 'calculators:talking-flyer-requirements-api' %}"
   data-specialties-url="{% url 'video_registry:specialty-list' %}"
   data-providers-url="/api/video-registry/specialties/__specialty__/providers/"
   data-offerings-url="{% url 'video_registry:offering-list' %}"
   data-plans-url="{% url 'video_registry:plan-list' %}"
   data-routes-url="{% url 'video_registry:access-route-list' %}"
   data-models-url="{% url 'video_registry:model-list' %}"
+  data-stage-catalogue-url="{% url 'pricing:stage-catalogue' %}"
+  data-image-asset-comparison-url="{% url 'pricing:image-asset-comparison' %}"
+  data-scriptwriting-comparison-url="{% url 'pricing:scriptwriting-comparison' %}"
   data-pricing-url="{% url 'pricing:pricing-list' %}"
   data-capabilities-template="/api/video-registry/models/__provider__/__model__/capabilities/"
   data-tools-url="{% url 'pricing:subscription-plans' %}"
@@ -24,88 +28,127 @@
     <p>Estimate narration timing, arrange the script into individual video clips, choose only the production options you need, and review a clear project cost before production.</p>
     {% if source_estimate %}<p class="tf-note">Starting with the script and clip assumptions from saved estimate {{ source_estimate.pk }}. Choose current provider and pricing options, then calculate again to create a new estimate.</p>{% endif %}
   </header>
-  <nav class="tf-progress" aria-label="Calculator steps">
-    <ol><li class="is-current" data-progress="0"><span>1</span><b>Script &amp; clips</b></li><li data-progress="1"><span>2</span><b>Production choices</b></li><li data-progress="2"><span>3</span><b>Costs</b></li><li data-progress="3"><span>4</span><b>Review</b></li></ol>
-  </nav>
+  <nav class="tf-progress" aria-label="Talking Flyer production stages"><ol>
+    <li class="is-current" data-progress="0"><span>1</span><b>Script</b></li><li data-progress="1"><span>2</span><b>Visual assets</b></li><li data-progress="2"><span>3</span><b>Voice &amp; audio</b></li><li data-progress="3"><span>4</span><b>Video &amp; clips</b></li><li data-progress="4"><span>5</span><b>Editing</b></li><li data-progress="5"><span>6</span><b>Costs</b></li><li data-progress="6"><span>7</span><b>Summary</b></li>
+  </ol></nav>
   <div id="tf-message" class="tf-message" role="status" aria-live="polite"></div>
 
-  <section class="tf-step is-active" data-step="0" aria-labelledby="tf-script-title">
+  <section class="tf-step is-active" data-step="0" aria-labelledby="tf-script-heading">
     <div class="tf-card">
-      <div class="tf-section-title"><span>01</span><div><h2 id="tf-script-title">Your narration script</h2><p>Paste or write the words that will be spoken. Punctuation and word order are retained in the clip segments.</p></div></div>
-      <label for="tf-script">Script</label><textarea id="tf-script" rows="8" maxlength="50000" placeholder="Paste your promotional narration here…" aria-describedby="tf-script-help"></textarea>
+      <div class="tf-section-title"><span>01</span><div><h2 id="tf-script-heading">Scriptwriting and Creative Development</h2><p>Enter the script you want to develop, then compare available writing services using catalogue pricing.</p></div></div>
+      <p class="tf-help">This calculator does not generate scripts or call AI services. It estimates the cost to develop an equivalent script using selected catalogue services and registered prices.</p>
+      <p class="tf-help"><span class="tf-required-mark" aria-hidden="true">*</span> Required to calculate a provider price: script, provider, offering, access route, model and available pricing option.</p>
+      <div id="tf-script-selection" class="tf-selection-groups"></div>
+      <div id="tf-script-comparison" class="tf-script-comparison" aria-live="polite"><p class="tf-help">Enter a script to calculate and compare current provider estimates.</p></div>
+      <div id="tf-tools-script" class="tf-tool-options" data-tool-stage="script_creative_development"></div>
+      <label for="tf-revision-rounds">Revision rounds to include</label><input id="tf-revision-rounds" type="number" min="0" max="100" step="1" value="0"><small>Estimate revisions as additional usage for the selected writing service.</small>
+      <label for="tf-future-refinement-description">What would you like to change or develop?</label><textarea id="tf-future-refinement-description" rows="3" maxlength="4000" placeholder="Describe the requested script development or revisions."></textarea>
+      <input id="tf-future-refinement-rounds" type="hidden" value="0">
+      <div class="tf-operation-estimate" data-operation-estimate="script_creative_development" aria-live="polite">Add or select a script tool and production assumptions to see its server-calculated estimate.</div>
+      <label>Script stage choice<select data-stage-mode-selector="script_creative_development"><option value="manual">Write or refine manually</option><option value="tool">Use a catalogue tool above</option><option value="skip">No script work needed</option></select></label>
+      <label for="tf-script">Script <span class="tf-required-mark" aria-hidden="true">*</span><span class="tf-sr-only"> (required)</span></label><textarea id="tf-script" rows="8" maxlength="50000" required placeholder="Paste your promotional narration here…" aria-describedby="tf-script-help"></textarea>
       <div class="tf-inline"><span id="tf-word-count" class="tf-count">0 words</span><button type="button" class="tf-link-button" id="tf-clear-script">Clear script</button></div>
       <p class="tf-help" id="tf-script-help">Word count uses the calculator’s whitespace-separated word convention. The clip planner supports up to 50,000 words.</p>
       <div class="tf-control-grid">
         <div><label for="tf-wpm">Narration speed</label><select id="tf-wpm">{% for speed in wpm_presets %}<option value="{{ speed }}" {% if speed == default_wpm %}selected{% endif %}>{{ speed }} words per minute{% if speed == 135 %} · conversational{% endif %}</option>{% endfor %}<option value="custom">Custom speed</option></select></div>
-        <div id="tf-custom-wpm-wrap" hidden><label for="tf-custom-wpm">Custom WPM ({{ min_wpm }}–{{ max_wpm }})</label><input id="tf-custom-wpm" type="number" min="{{ min_wpm }}" max="{{ max_wpm }}" step="1" value="150"></div>
+        <div id="tf-custom-wpm-wrap" hidden><label for="tf-custom-wpm">Custom WPM ({{ min_wpm }}–{{ max_wpm }})</label><input id="tf-custom-wpm" type="number" min="{{ min_wpm }}" max="{{ max_wpm }}" step="1" value="135"></div>
       </div>
       <button type="button" class="tf-button tf-button-secondary" id="tf-time-script">Calculate narration timing</button>
       <div class="tf-timing-result" id="tf-timing" hidden aria-live="polite"></div>
     </div>
+  </section>
+
+  <section class="tf-step" data-step="3" aria-labelledby="tf-video-title" hidden>
     <div class="tf-card">
-      <div class="tf-section-title"><span>02</span><div><h2>Choose clip lengths</h2><p>The planner selects a sequence from the durations you allow. It uses the server-side capacity and sentence-boundary rules.</p></div></div>
-      <fieldset class="tf-duration-list"><legend>Available generated clip durations</legend>
-        {% for duration in standard_durations %}<label><input type="checkbox" name="tf-duration" value="{{ duration }}" checked><span>{{ duration }} seconds</span></label>{% endfor %}
-      </fieldset>
+      <div class="tf-section-title"><span>04</span><div><h2 id="tf-video-title">Video Generation &amp; Animation</h2><p>Choose the preferred maximum narration time per clip. The server-side planner retains punctuation and word order when assigning script segments.</p></div></div>
+      <label for="tf-max-clip-duration">Preferred maximum clip duration</label><select id="tf-max-clip-duration">{% for duration in standard_durations %}<option value="{{ duration }}" {% if duration == 10 %}selected{% endif %}>{{ duration }} seconds</option>{% endfor %}<option value="custom">Custom</option></select>
+      <div id="tf-custom-duration-wrap" hidden><label for="tf-custom-duration">Custom duration ({{ min_clip_duration }}–{{ max_clip_duration }} seconds)</label><input id="tf-custom-duration" type="number" min="{{ min_clip_duration }}" max="{{ max_clip_duration }}" step="1" placeholder="e.g. 12"></div>
+      <p class="tf-help">Reserved seconds are time for visual breathing room, pauses, intros, closings or transitions. They reduce narration capacity; they do not increase generated clip duration.</p>
       <div class="tf-control-grid">
-        <div><label for="tf-custom-duration">Add a custom duration ({{ min_clip_duration }}–{{ max_clip_duration }} seconds)</label><div class="tf-inline"><input id="tf-custom-duration" type="number" min="{{ min_clip_duration }}" max="{{ max_clip_duration }}" step="1" placeholder="e.g. 12"><button type="button" class="tf-button tf-button-small" id="tf-add-duration">Add duration</button></div></div>
         <div><label for="tf-reserved">Seconds reserved in each clip (optional)</label><input id="tf-reserved" type="number" min="0" step="0.01" value="0"></div>
       </div>
+      <label>Video generation stage choice<select data-stage-mode-selector="video_generation_animation"><option value="tool">Use a provider/model selected in the next stage</option><option value="manual">Create or animate manually</option><option value="skip" selected>Skip video generation</option></select></label>
       <button type="button" class="tf-button" id="tf-plan-clips" disabled>Plan clips and script segments</button>
       <div id="tf-plan-summary" class="tf-plan-summary" hidden></div>
       <div id="tf-clips" class="tf-clips" aria-live="polite"></div>
     </div>
-    <div class="tf-step-actions"><span></span><button type="button" class="tf-button" data-next disabled>Continue to production choices</button></div>
   </section>
 
-  <section class="tf-step" data-step="1" aria-labelledby="tf-catalogue-title" hidden>
+  <section class="tf-step" data-step="3" aria-labelledby="tf-catalogue-title" hidden>
     <div class="tf-card">
-      <div class="tf-section-title"><span>03</span><div><h2 id="tf-catalogue-title">Choose the production options you need</h2><p>Start with a specialty, then choose its provider, offering, access route, and model version. Every option comes from the active catalogue.</p></div></div>
-      <p class="tf-note">You do not need to select every specialty. Your own script does not add scriptwriting costs, and external narration is only included if you choose it.</p>
+      <div class="tf-section-title"><span>04</span><div><h2 id="tf-catalogue-title">Choose a video provider and model</h2><p>Start with a specialty, then choose its provider, offering, access route, configuration and model version. Every option comes from the active catalogue.</p></div></div>
+      <p class="tf-note">Use model-native audio only when the selected model offers that verified capability. Separate audio services are optional.</p>
       <div id="tf-specialty-choices" class="tf-specialty-choices">{% for specialty in specialties %}<label class="tf-specialty-chip"><input type="checkbox" value="{{ specialty.slug }}" data-name="{{ specialty.name }}"><span>{{ specialty.name }}</span></label>{% empty %}<p class="tf-empty">Production specialties have not been configured yet.</p>{% endfor %}</div>
       <div id="tf-selection-groups" class="tf-selection-groups"></div>
       <div id="tf-models-empty" class="tf-empty" hidden>Choose a specialty to see its active providers and offerings. Catalogue gaps are shown here; the calculator will not substitute a provider or price.</div>
+      <div id="tf-clip-assignments" class="tf-card" hidden></div>
+      <div id="tf-tools-video" class="tf-tool-options" data-tool-stage="video_generation_animation"></div>
+      <div class="tf-operation-estimate" data-operation-estimate="video_generation_animation" aria-live="polite">Plan clips and select a video model to see its server-calculated estimate.</div>
     </div>
-    <div class="tf-card">
-      <div class="tf-section-title"><span>04</span><div><h2>Optional production tools and services</h2><p>Choose only tools you expect to use. Configured subscriptions and usage rates are shown separately.</p></div></div>
-      <div id="tf-tool-options" class="tf-tool-options">{% if not catalogue_tools %}<p class="tf-empty">No active production tools are configured. You can continue without adding one.</p>{% endif %}</div>
-      <h3>Optional production services</h3><div class="tf-service-row"><label for="tf-service-options">Configured service</label><select id="tf-service-options"><option value="">Loading available services…</option></select><label for="tf-service-quantity">Quantity</label><input id="tf-service-quantity" type="number" min="0.001" step="0.001" value="1"><button type="button" class="tf-button tf-button-small" id="tf-add-service">Add service</button></div><ul id="tf-selected-services" class="tf-selected-list"></ul>
-    </div>
-    <div id="tf-clip-assignments" class="tf-card" hidden></div>
-    <div class="tf-step-actions"><button type="button" class="tf-button tf-button-ghost" data-back>Back to script and clips</button><button type="button" class="tf-button" data-next>Continue to cost assumptions</button></div>
   </section>
 
-  <section class="tf-step" data-step="2" aria-labelledby="tf-cost-title" hidden>
+  <section class="tf-step" data-step="1" aria-labelledby="tf-image-title" hidden>
     <div class="tf-card">
-      <div class="tf-section-title"><span>05</span><div><h2 id="tf-cost-title">Project cost assumptions</h2><p>Choose currency and optional overheads. Prices and exchange rates are resolved and calculated by the server.</p></div></div>
+      <div class="tf-section-title"><span>02</span><div><h2 id="tf-image-title">Image &amp; Visual Assets</h2><p>Continue from the script operation: use its scenes, characters and product details to identify, source, compare and estimate each visual asset.</p></div></div>
+      <p class="tf-help">Existing assets do not receive an automatic generation charge. Shared assets are counted once; scene-specific variations remain separate items.</p>
+      <div class="tf-requirements-modules">
+        <section><h3>Characters and people</h3><div data-requirement-list="characters"></div><button type="button" data-requirement-add="characters" class="tf-button tf-button-small">Add character or person</button></section>
+        <section><h3>Scenes and environments</h3><div data-requirement-list="scenes"></div><button type="button" data-requirement-add="scenes" class="tf-button tf-button-small">Add scene or environment</button></section>
+        <section><h3>Visual asset inventory</h3><div data-requirement-list="assets"></div><button type="button" data-requirement-add="assets" class="tf-button tf-button-small">Add visual asset</button></section>
+      </div>
+      <p id="tf-requirements-status" class="tf-help" role="status">Loading saved visual requirements…</p>
+      <label class="tf-confirm-requirements"><input type="checkbox" id="tf-requirements-confirmed"> I have reviewed the visual asset inventory and it is ready for costing.</label>
+      <div id="tf-tools-image" class="tf-tool-options" data-tool-stage="image_visual_assets"></div>
+      <div class="tf-operation-estimate" data-operation-estimate="image_visual_assets" aria-live="polite">Add a visual asset and select a catalogued sourcing option to see an estimate.</div>
+      <label>Visual assets choice<select data-stage-mode-selector="image_visual_assets"><option value="skip">Use existing assets or skip</option><option value="manual">Create or source manually</option><option value="tool">Use a catalogue tool above</option></select></label>
+    </div>
+  </section>
+
+  <section class="tf-step" data-step="2" aria-labelledby="tf-audio-title" hidden><div class="tf-card"><div class="tf-section-title"><span>03</span><div><h2 id="tf-audio-title">Voice &amp; Audio Production</h2><p>Choose native model audio, a separate audio tool, manual recording, existing audio, or skip.</p></div></div>
+    <div class="tf-requirements-modules">
+      <section><h3>Voices and dialogue</h3><div data-requirement-list="voices"></div><button type="button" data-requirement-add="voices" class="tf-button tf-button-small">Add voice requirement</button></section>
+      <section><h3>Music and sound effects</h3><div data-requirement-list="audio"></div><button type="button" data-requirement-add="audio" class="tf-button tf-button-small">Add audio requirement</button></section>
+    </div>
+    <label for="tf-audio-approach">Audio approach</label><select id="tf-audio-approach"><option value="existing" selected>Use existing audio or no audio</option><option value="native">Use verified audio included in the video model</option><option value="separate">Use separate AI voice/audio tools</option><option value="manual">Record or edit audio manually</option></select><p class="tf-help">Native audio does not add a separate voice-generation charge. Music, sound effects and audio finishing can be added independently when applicable.</p><div id="tf-tools-audio" class="tf-tool-options" data-tool-stage="voice_audio_production"></div><div class="tf-operation-estimate" data-operation-estimate="voice_audio_production" aria-live="polite">Choose a voice or audio tool and quantity to see an estimate.</div><label>Audio stage choice<select data-stage-mode-selector="voice_audio_production"><option value="skip">Use existing audio or no audio</option><option value="manual">Record or edit manually</option><option value="tool">Use a separate catalogue tool</option></select></label><h3>Optional production service</h3><div class="tf-service-row"><label for="tf-service-options">Configured service</label><select id="tf-service-options"><option value="">Loading available services…</option></select><label for="tf-service-quantity">Quantity</label><input id="tf-service-quantity" type="number" min="0.001" step="0.001" value="1"><button type="button" class="tf-button tf-button-small" id="tf-add-service">Add service</button></div><ul id="tf-selected-services" class="tf-selected-list"></ul></div></section>
+
+  <section class="tf-step" data-step="4" aria-labelledby="tf-edit-title" hidden><div class="tf-card"><div class="tf-section-title"><span>05</span><div><h2 id="tf-edit-title">Editing &amp; Finishing</h2><p>Choose editing tools if needed. Labour and custom expenses can be entered in cost assumptions.</p></div></div><p class="tf-help">Assembly, transitions, captions, subtitles, colour correction, synchronization, export and quality review are optional.</p><div id="tf-tools-editing" class="tf-tool-options" data-tool-stage="editing_finishing"></div><div class="tf-operation-estimate" data-operation-estimate="editing_finishing" aria-live="polite">Select an editing tool and usage quantity to see an estimate.</div><label>Editing stage choice<select data-stage-mode-selector="editing_finishing"><option value="skip">Skip editing</option><option value="manual">Edit manually</option><option value="tool">Use a catalogue tool above</option></select></label></div></section>
+
+  <section class="tf-step" data-step="5" aria-labelledby="tf-cost-title" hidden>
+    <div class="tf-card">
+      <div class="tf-section-title"><span>06</span><div><h2 id="tf-cost-title">Project Cost Assumptions</h2><p>Choose currency, labour, optional overheads, contingency, and selling-price assumptions.</p></div></div>
       <div class="tf-control-grid">
         <div><label for="tf-currency">Estimate currency</label><select id="tf-currency">{% for currency in currencies %}<option value="{{ currency }}" {% if currency == 'USD' %}selected{% endif %}>{{ currency }}</option>{% endfor %}</select></div>
-        <div><label for="tf-markup">Markup (optional, %)</label><input id="tf-markup" type="number" min="0" max="10000" step="0.01" placeholder="Leave blank to skip selling price"></div>
         <div><label for="tf-final-duration">Desired finished video length (seconds)</label><input id="tf-final-duration" type="number" min="0.001" step="0.01" placeholder="Uses planned usable footage"></div>
-        <div><label for="tf-project-hours">Production labour hours (optional)</label><input id="tf-project-hours" type="number" min="0" step="0.1" value="0"></div>
+      </div>
+      {% include 'pricing/production_workflow_fields.html' %}
+      <div class="tf-control-grid">
+        <div><label for="tf-selling-price-method">Selling-price method</label><select id="tf-selling-price-method"><option value="none">No selling price</option><option value="markup">Markup on cost</option><option value="target_margin">Target gross margin</option><option value="fixed_price">Fixed selling price</option></select></div>
+        <div><label for="tf-selling-price-value">Markup, margin, or fixed price</label><input id="tf-selling-price-value" type="number" min="0" step="0.01" disabled></div>
+        <div><label for="tf-contingency-method">Contingency</label><select id="tf-contingency-method"><option value="none">None</option><option value="percentage">Percentage</option><option value="fixed">Fixed amount</option></select></div>
+        <div><label for="tf-contingency-value">Contingency value</label><input id="tf-contingency-value" type="number" min="0" step="0.01" value="0" disabled></div>
       </div>
       <h3>Add project overhead</h3><p class="tf-help">Use a configured rate or enter your own project amount. A manual amount is clearly marked as your estimate.</p>
       <div class="tf-overhead-row"><label for="tf-overhead-category">Category</label><select id="tf-overhead-category">{% for value,label in overhead_categories %}<option value="{{ value }}">{{ label }}</option>{% endfor %}</select><label for="tf-overhead-rate">Configured rate</label><select id="tf-overhead-rate"><option value="">Manual amount</option></select><label for="tf-overhead-amount">Amount in selected currency</label><input id="tf-overhead-amount" type="number" min="0" step="0.01" placeholder="0.00"><label for="tf-overhead-name">Label (optional)</label><input id="tf-overhead-name" maxlength="160" placeholder="e.g. Electricity"><button type="button" class="tf-button tf-button-small" id="tf-add-overhead">Add overhead</button></div>
       <ul id="tf-overheads" class="tf-selected-list"></ul>
-      <button type="button" class="tf-button tf-button-primary tf-calculate" id="tf-calculate-cost">Calculate production cost</button>
-      <div id="tf-cost-error" class="tf-alert" role="alert" hidden></div>
-      <div id="tf-cost-result" class="tf-cost-result" hidden></div>
+      <p class="tf-help">Contingency is an allowance for unexpected expenses, not a confirmed provider charge. It is calculated once from pre-contingency production cost.</p>
     </div>
-    <div class="tf-step-actions"><button type="button" class="tf-button tf-button-ghost" data-back>Back to production choices</button><button type="button" class="tf-button" data-next id="tf-review-next" disabled>Review estimate</button></div>
   </section>
 
-  <section class="tf-step" data-step="3" aria-labelledby="tf-review-title" hidden>
+  <section class="tf-step" data-step="6" aria-labelledby="tf-review-title" hidden>
     <div class="tf-card">
-      <div class="tf-section-title"><span>06</span><div><h2 id="tf-review-title">Review and save</h2><p>Check the assumptions and cost breakdown. Saving stores the inputs and pricing result in project history.</p></div></div>
+      <div class="tf-section-title"><span>07</span><div><h2 id="tf-review-title">Final Cost &amp; Pricing Summary</h2><p>Review your selections and calculate a transparent estimate with expandable stage details.</p></div></div>
       <div id="tf-review-summary"></div>
+      <button type="button" class="tf-button tf-button-primary tf-calculate" id="tf-calculate-cost">Calculate final estimate</button>
+      <div id="tf-cost-error" class="tf-alert" role="alert" hidden></div><div id="tf-cost-result" class="tf-cost-result" hidden></div>
       <button type="button" class="tf-button" id="tf-save-estimate" disabled>Save estimate to a project</button>
       <p class="tf-help">{% if authenticated %}Choose an active project or create a new one on the next page.{% else %}You can calculate without an account. Sign in or create an account only when you choose to save.{% endif %}</p>
     </div>
-    <div class="tf-step-actions"><button type="button" class="tf-button tf-button-ghost" data-back>Back to cost assumptions</button><button type="button" class="tf-button tf-button-secondary" id="tf-recalculate">Recalculate with current options</button></div>
+    <button type="button" class="tf-button tf-button-secondary" id="tf-recalculate">Recalculate with current options</button>
   </section>
+  <div class="tf-step-actions"><button type="button" class="tf-button tf-button-ghost" id="tf-previous" disabled>Previous</button><button type="button" class="tf-button tf-button-secondary" id="tf-skip-stage">Skip this stage</button><button type="button" class="tf-button" id="tf-next">Next</button></div>
 </section>
 {{ catalogue_tools|json_script:'tf-tools-data' }}
 {{ overheads|json_script:'tf-overheads-data' }}
 {{ starting_inputs|json_script:'tf-starting-data' }}
 {% endblock %}
-{% block extra_js %}<script src="{% static 'js/talking_flyer.js' %}" defer></script>{% endblock %}
+{% block extra_js %}<script src="{% static 'js/production_workflow.js' %}" defer></script><script src="{% static 'js/talking_flyer.js' %}" defer></script>{% endblock %}

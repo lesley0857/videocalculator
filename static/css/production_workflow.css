@@ -1,0 +1,11 @@
+.production-workflow{border:1px solid #d8deef;border-radius:14px;padding:1.25rem;margin:1rem 0;background:#fff}
+.production-workflow-heading{display:flex;justify-content:space-between;gap:1rem;align-items:start}
+.production-workflow-heading h2{margin:.15rem 0}.production-workflow-heading p:last-child{max-width:38rem;color:#526071}
+.production-stage-list{display:grid;gap:.75rem}.production-stage{border:1px solid #dce2f0;border-radius:10px;padding:1rem}
+.production-stage header{display:flex;justify-content:space-between;gap:1rem;align-items:center}.production-stage h3{margin:0}
+.production-stage-fields{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.75rem;margin-top:.75rem}
+.production-stage label{display:grid;gap:.3rem}.production-stage input,.production-stage select{max-width:100%;padding:.55rem;border:1px solid #b9c3d4;border-radius:6px}
+.production-stage-expenses{display:grid;gap:.5rem;margin-top:.75rem}.production-stage-expense{display:grid;grid-template-columns:2fr 1fr auto;gap:.5rem;align-items:end}
+.production-stage-assignment{display:grid;gap:.3rem;margin:.5rem 0}.production-stage-help{font-size:.9rem;color:#526071}.production-financial-options{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1rem}
+.production-cost-stage{border-top:1px solid #dce2f0;padding:.8rem 0}.production-cost-stage summary{cursor:pointer;font-weight:700}.production-cost-stage .production-stage-total{font-weight:700}
+@media(max-width:680px){.production-workflow-heading{display:block}.production-stage-fields,.production-financial-options{grid-template-columns:1fr}.production-stage-expense{grid-template-columns:1fr}.production-stage header{align-items:start;flex-direction:column}}

@@ -4,6 +4,10 @@ from django.core.exceptions import ValidationError
 from django.db import models
 
 
+def default_calculator_types():
+    return ['talking_flyer', 'video_generation']
+
+
 class Specialty(models.Model):
     name = models.CharField(max_length=140, unique=True)
     slug = models.SlugField(max_length=160, unique=True)
@@ -117,10 +121,12 @@ class AccessRoute(models.Model):
         if self.subscription_plan_id and self.offering_id and self.subscription_plan.provider_offering_id != self.offering_id:
             raise ValidationError({'subscription_plan': 'Access-route plan must belong to its provider offering.'})
         if self.pk and self.offering_id:
-            if self.video_models.exclude(provider_id=self.offering.provider_id).exists():
-                raise ValidationError({'video_models': 'Access-route models must belong to the offering provider.'})
             if self.video_models.exclude(offerings=self.offering).exists():
                 raise ValidationError({'video_models': 'Access-route models must be associated with the route offering.'})
+            if self.video_models.exclude(provider_id=self.offering.provider_id).exists() and (
+                self.route_type != self.RouteType.API or self.offering.offering_type != ProviderOffering.OfferingType.API
+            ):
+                raise ValidationError({'video_models': 'Cross-provider model access requires an API offering and API route.'})
 
     def __str__(self):
         return f'{self.offering}: {self.name}'
@@ -154,6 +160,8 @@ class VideoModel(models.Model):
     verification_status = models.CharField(max_length=24, choices=Verification.choices, default=Verification.UNVERIFIED)
     workflows = models.ManyToManyField('Workflow', related_name='models', blank=True)
     offerings = models.ManyToManyField(ProviderOffering, related_name='models', blank=True)
+    production_stages = models.JSONField(default=list, blank=True, help_text='Shared production stage IDs where this model is applicable.')
+    calculator_types = models.JSONField(default=default_calculator_types, help_text='Calculator experiences where this model can be selected.')
     admin_notes = models.TextField(blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -168,10 +176,23 @@ class VideoModel(models.Model):
 
     def clean(self):
         super().clean()
+        valid_stages = {'script_creative_development', 'image_visual_assets', 'voice_audio_production',
+                        'video_generation_animation', 'editing_finishing', 'project_cost_assumptions'}
+        if (not isinstance(self.production_stages, list) or any(not isinstance(stage, str) for stage in self.production_stages)
+                or len(self.production_stages) != len(set(self.production_stages)) or set(self.production_stages) - valid_stages):
+            raise ValidationError({'production_stages': 'Use unique supported production stage IDs.'})
+        valid_calculators = {'talking_flyer', 'video_generation'}
+        if (not isinstance(self.calculator_types, list) or any(not isinstance(value, str) for value in self.calculator_types)
+                or not self.calculator_types or len(self.calculator_types) != len(set(self.calculator_types))
+                or set(self.calculator_types) - valid_calculators):
+            raise ValidationError({'calculator_types': 'Choose one or more supported calculator types.'})
         if self.release_date and self.retirement_date and self.retirement_date < self.release_date:
             raise ValidationError({'retirement_date': 'Retirement date cannot precede release date.'})
-        if self.pk and self.offerings.exclude(provider_id=self.provider_id).exists():
-            raise ValidationError({'offerings': 'Model offerings must belong to the model provider.'})
+        if self.pk:
+            external = self.offerings.exclude(provider_id=self.provider_id)
+            for offering in external:
+                if offering.offering_type != ProviderOffering.OfferingType.API:
+                    raise ValidationError({'offerings': 'A third-party model may only be associated with an API offering.'})
 
 
 class Workflow(models.Model):

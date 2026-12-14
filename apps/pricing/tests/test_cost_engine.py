@@ -58,6 +58,35 @@ class ProductionCostEngineTests(TestCase):
             production={'desired_final_duration_seconds': '8', 'expected_usable_duration_seconds': '8'})
         self.assertEqual(voiced['commercial']['total_estimated_production_cost'], '3.28')
 
+    def test_manual_stage_labour_expenses_and_percentage_contingency(self):
+        result = self.calculate(
+            [self.component(rate='10.00', stage_id='video_generation_animation')],
+            production_stages=[
+                {'stage_id': 'script_creative_development', 'stage_name': 'Script & Creative Development', 'selection_mode': 'manual',
+                 'labour': {'method': 'hours_rate', 'hours': '2', 'rate': '5', 'amount': '10'},
+                 'expenses': [{'id': 'script-room', 'name': 'Room hire', 'amount': '3', 'source': 'user_provided'}]},
+                {'stage_id': 'video_generation_animation', 'stage_name': 'Video Generation & Animation', 'selection_mode': 'tool',
+                 'labour': {'method': 'none', 'amount': '0'}, 'expenses': []},
+            ],
+            contingency={'method': 'percentage', 'value': '10'},
+        )
+        self.assertEqual(result['commercial']['direct_production_cost'], '23.00')
+        self.assertEqual(result['commercial']['contingency_cost'], '2.30')
+        self.assertEqual(result['commercial']['total_estimated_production_cost'], '25.30')
+        self.assertEqual(result['production_stages'][0]['total_stage_cost'], '13.00')
+
+    def test_fixed_price_reports_loss_and_fixed_contingency_is_not_recursive(self):
+        result = self.calculate(
+            [self.component(rate='10.00', stage_id='video_generation_animation')],
+            production_stages=[{'stage_id': 'video_generation_animation', 'stage_name': 'Video Generation & Animation', 'selection_mode': 'tool',
+                                'labour': {'method': 'none', 'amount': '0'}, 'expenses': []}],
+            contingency={'method': 'fixed', 'value': '4.00'},
+            fixed_selling_price='12.00',
+        )
+        self.assertEqual(result['status'], 'complete', result['missing_information'])
+        self.assertEqual(result['commercial']['total_estimated_production_cost'], '14.00')
+        self.assertEqual(result['commercial']['gross_profit'], '-2.00')
+
     def test_blank_included_allowance_uses_configured_plan_allowance(self):
         tool = {'id': 'tool', 'name': 'Synthetic subscription tool', 'usage_quantity': '150',
             'subscription_pricing': {'rate': '20', 'currency': 'USD', 'allocation_method': 'monthly_projects',
@@ -79,6 +108,46 @@ class ProductionCostEngineTests(TestCase):
         self.assertEqual(result['status'], 'incomplete')
         self.assertTrue(any('allowance' in item.lower() for item in result['missing_information']))
 
+    def test_free_manual_allocation_subscription_needs_no_user_amount(self):
+        tool = {'id': 'free-tool', 'name': 'Free image tool', 'usage_quantity': '0',
+            'subscription_pricing': {'rate': '0', 'currency': 'USD', 'allocation_method': 'manual'}}
+
+        result = self.calculate(tools=[tool])
+
+        self.assertEqual(result['status'], 'complete', result['missing_information'])
+        self.assertEqual(result['production_tool_costs'][0]['subscription_allocation'], '0.00')
+
+    def test_paid_manual_allocation_without_amount_is_incomplete_not_an_error(self):
+        tool = {'id': 'paid-tool', 'name': 'Paid image subscription', 'usage_quantity': '0',
+            'subscription_pricing': {'rate': '20', 'currency': 'USD', 'allocation_method': 'manual'}}
+
+        result = self.calculate(tools=[tool])
+
+        self.assertEqual(result['status'], 'incomplete')
+        self.assertEqual(result['production_tool_costs'][0]['status'], 'incomplete')
+        self.assertIsNone(result['production_tool_costs'][0]['known_cost'])
+        self.assertTrue(any('project allocation is required' in item for item in result['missing_information']))
+
+    def test_explicit_manual_subscription_allocation_remains_supported(self):
+        tool = {'id': 'allocated-tool', 'name': 'Allocated subscription', 'usage_quantity': '0',
+            'subscription_pricing': {'rate': '20', 'currency': 'USD', 'allocation_method': 'manual'},
+            'manual_allocation': '3.50'}
+
+        result = self.calculate(tools=[tool])
+
+        self.assertEqual(result['status'], 'complete', result['missing_information'])
+        self.assertEqual(result['production_tool_costs'][0]['subscription_allocation'], '3.50')
+
+    def test_required_usage_quantity_is_incomplete_not_zero(self):
+        tool = {'id': 'tool', 'name': 'Selected metered tool', 'usage_quantity_required': True,
+            'usage_pricing': {'method': 'per_unit', 'rate': '0.02', 'currency': 'USD', 'unit': 'credit'}}
+        result = self.calculate(tools=[tool])
+        line = result['production_tool_costs'][0]
+        self.assertEqual(line['status'], 'incomplete')
+        self.assertIsNone(line['usage_cost'])
+        self.assertIsNone(line['known_cost'])
+        self.assertTrue(any('quantity is required' in item.lower() for item in result['missing_information']))
+
     def test_per_second_minimum_and_billing_increment(self):
         result = self.calculate([self.component(method='per_second', rate='0.10', duration_seconds='4',
             pricing={'minimum_billable_seconds': '5', 'billing_increment_seconds': '2'})])
@@ -91,6 +160,29 @@ class ProductionCostEngineTests(TestCase):
         result = self.calculate([component])
         self.assertEqual(result['model_costs'][0]['credits_consumed'], '40')
         self.assertEqual(result['model_costs'][0]['marginal_cash_cost'], '20')
+
+    def test_structured_hybrid_formula_prices_tokens_images_and_references(self):
+        component = self.component(method='formula', rate=None, currency='USD',
+            pricing={'unit': 'formula', 'formula_spec': {'schema_version': 1, 'minimum_charge': '0.05', 'components': [
+                {'key': 'input_tokens', 'quantity_key': 'input_tokens', 'unit': 'token', 'rate': '5', 'billing_unit': '1000000'},
+                {'key': 'output_tokens', 'quantity_key': 'output_tokens', 'unit': 'token', 'rate': '20', 'billing_unit': '1000000'},
+                {'key': 'reference_images', 'quantity_key': 'reference_images', 'unit': 'image', 'rate': '0.01'},
+            ]}}, billing_quantities={'input_tokens': '200000', 'output_tokens': '50000', 'reference_images': '2'})
+        result = self.calculate([component])
+        self.assertEqual(result['status'], 'complete', result['missing_information'])
+        self.assertEqual(result['commercial']['total_estimated_production_cost'], '2.02')
+        self.assertEqual(len(result['model_costs'][0]['formula_components']), 3)
+
+    def test_structured_formula_with_credit_units_uses_existing_package_valuation(self):
+        component = self.component(method='formula', rate=None, currency='CRD',
+            pricing={'unit': 'formula', 'formula_spec': {'schema_version': 1, 'components': [
+                {'key': 'request', 'quantity_key': 'generation_requests', 'unit': 'request', 'rate': '10'},
+            ]}}, billing_quantities={'generation_requests': '2'},
+            credit_packages=[{'id': 'runway-credit', 'credit_quantity': '1', 'price': '0.01', 'currency': 'USD'}])
+        result = self.calculate([component])
+        self.assertEqual(result['status'], 'complete', result['missing_information'])
+        self.assertEqual(result['summary']['credits_consumed'], '20')
+        self.assertEqual(result['commercial']['total_estimated_production_cost'], '0.20')
 
     def test_subscription_balance_addon_and_allocated_economic_cost(self):
         component = self.component(method='credits_per_generation', rate='40', currency='CRD',
@@ -134,6 +226,23 @@ class ProductionCostEngineTests(TestCase):
         self.assertEqual(result['commercial']['base_production_cost'], '0.50')
         self.assertEqual(result['commercial']['retry_allowance_cost'], '1.00')
         self.assertEqual(result['commercial']['total_estimated_production_cost'], '1.50')
+
+    def test_total_retry_allowance_is_additive_to_planned_requests(self):
+        result = self.calculate([self.component(generation_requests=2, retry_allowance_total=1)])
+        line = result['model_costs'][0]
+        self.assertEqual(line['generation_requests'], 2)
+        self.assertEqual(line['retry_allowance'], 1)
+        self.assertEqual(line['billable_attempts'], 3)
+        self.assertEqual(line['base_output_cost'], '1.00')
+        self.assertEqual(line['retry_output_cost'], '0.50')
+        self.assertEqual(line['known_cost'], '1.50')
+
+    def test_credit_usage_without_monetary_valuation_is_not_reported_as_zero_cost(self):
+        result = self.calculate([self.component(method='credits_per_generation', currency='CRD')])
+        line = result['model_costs'][0]
+        self.assertEqual(result['status'], 'incomplete')
+        self.assertIsNone(line['known_cost'])
+        self.assertIsNone(line['base_output_cost'])
 
     def test_unknown_failed_attempt_billing_does_not_assume_retries_are_free_or_billable(self):
         result = self.calculate([self.component(retry_allowance=2, pricing={'failed_attempt_billing':'unknown'})])

@@ -40,10 +40,11 @@ class OfferingListView(View):
 
 class PlanListView(View):
     def get(self, request):
-        if set(request.GET) != {'specialty', 'offering'}:
-            return JsonResponse({'error': 'specialty and offering filters are required.'}, status=400)
+        if not {'specialty', 'offering'}.issubset(request.GET) or set(request.GET) - {'specialty', 'offering', 'route'}:
+            return JsonResponse({'error': 'specialty and offering filters are required; route is optional.'}, status=400)
         try:
-            rows = plans_for_selection(specialty_slug=request.GET['specialty'], offering_id=request.GET['offering'])
+            rows = plans_for_selection(specialty_slug=request.GET['specialty'], offering_id=request.GET['offering'],
+                route_id=request.GET.get('route'))
         except ValueError as exc:
             return JsonResponse({'error': str(exc)}, status=404)
         return JsonResponse({'results': [serialize_plan_selection(item) for item in rows]})
@@ -86,7 +87,7 @@ class ProviderDetailView(View):
 
 class ModelListView(View):
     def get(self, request):
-        unknown = set(request.GET) - {'workflow', 'capability', 'specialty', 'provider', 'offering', 'access_route'}
+        unknown = set(request.GET) - {'workflow', 'capability', 'specialty', 'provider', 'offering', 'access_route', 'stage', 'calculator_type'}
         if unknown:
             return JsonResponse({'error': f'Unsupported filter: {sorted(unknown)[0]}.'}, status=400)
         try:
@@ -95,6 +96,8 @@ class ModelListView(View):
                 capability=request.GET.get('capability'),
                 specialty_slug=request.GET.get('specialty'), provider_slug=request.GET.get('provider'),
                 offering_id=request.GET.get('offering'), route_id=request.GET.get('access_route'),
+                stage_id=request.GET.get('stage'),
+                calculator_type=request.GET.get('calculator_type'),
             )
         except ValueError as exc:
             return JsonResponse({'error': str(exc)}, status=400)

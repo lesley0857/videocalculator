@@ -9,6 +9,7 @@ from .views import (
     TalkingFlyerSavePrepareView,
     TalkingFlyerSaveView,
     TalkingFlyerNarrationTestView,
+    TalkingFlyerRequirementsApiView,
 )
 
 app_name = 'calculators'
@@ -16,6 +17,7 @@ app_name = 'calculators'
 urlpatterns = [
     path('', CalculatorPlaceholderView.as_view(), name='index'),
     path('talking-flyer/', TalkingFlyerCalculatorView.as_view(), name='talking-flyer'),
+    path('talking-flyer/requirements/', TalkingFlyerRequirementsApiView.as_view(), name='talking-flyer-requirements-api'),
     path('video-generation/', VideoGenerationCalculatorView.as_view(), name='video-generation'),
     path('talking-flyer/save/prepare/', TalkingFlyerSavePrepareView.as_view(), name='talking-flyer-save-prepare'),
     path('talking-flyer/save/', TalkingFlyerSaveView.as_view(), name='talking-flyer-save'),

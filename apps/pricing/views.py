@@ -5,16 +5,19 @@ from django.core.exceptions import ValidationError
 from django.db.models import Q
 from django.http import JsonResponse
 from django.shortcuts import redirect, render
+from django.utils import timezone
 from django.utils.http import urlencode
 from django.views import View
 
-from apps.pricing.models import CostEstimate, OperationPricing, SubscriptionPlan
+from apps.calculators.models import TalkingFlyerProductionRequirements
+from apps.pricing.models import CostEstimate, ModelPricing, OperationPricing, ProductionTool, ProductionToolPricing, SubscriptionPlan
 from apps.pricing.services import (
     ESTIMATE_INPUT_SEMANTICS,
-    estimate_production_cost, get_exchange_rates, get_model_pricing_records,
+    _effective, _tool_price_snapshot, estimate_production_cost, get_exchange_rates, get_model_pricing_records,
     get_test_interface_data, parse_datetime, serialize_exchange_rate,
     serialize_model_pricing,
 )
+from apps.pricing.image_pricing import compare_visual_asset_options
 from apps.video_registry.models import Specialty, VideoModel
 from apps.workspace.models import Project
 
@@ -77,6 +80,7 @@ class OperationPricingListView(View):
                     'rate': str(item.rate), 'unit': item.unit, 'currency': item.currency,
                     'effective_from': item.effective_from.isoformat(), 'effective_until': item.effective_until.isoformat() if item.effective_until else None,
                     'failed_attempt_billing': item.failed_attempt_billing, 'verification_status': item.verification_status,
+                    'record_kind': item.record_kind, 'promotion_label': item.promotion_label,
                     'source_url': item.source_url, 'evidence_description': item.evidence_description}
                    for item in queryset.order_by('operation_key', 'provider__name', '-effective_from')]
         return JsonResponse({'as_of': at.isoformat(), 'results': results})
@@ -100,9 +104,136 @@ class SubscriptionPlanListView(View):
                     'included_credits': str(item.included_credits),
                     'additional_credit_quantity': str(item.additional_credit_quantity) if item.additional_credit_quantity is not None else None,
                     'additional_credit_price': str(item.additional_credit_price) if item.additional_credit_price is not None else None,
-                    'verification_status': item.verification_status}
+                    'terms': item.terms, 'record_kind': item.record_kind,
+                    'promotion_label': item.promotion_label, 'verification_status': item.verification_status}
                    for item in queryset.order_by('provider__name', 'name')]
         return JsonResponse({'as_of': at.isoformat(), 'results': results})
+
+
+class StageCatalogueView(View):
+    """Return active, stage-mapped catalogue options, including records without prices."""
+    def get(self, request):
+        from apps.pricing.production_workflow import STAGE_IDS, STAGE_NAMES
+        if set(request.GET) != {'calculator_type', 'stage_id'}:
+            return JsonResponse({'error': 'calculator_type and stage_id are required.'}, status=400)
+        calculator_type, stage_id = request.GET['calculator_type'], request.GET['stage_id']
+        if calculator_type not in {'talking_flyer', 'video_generation'}:
+            return JsonResponse({'error': 'Unsupported calculator_type.'}, status=400)
+        if stage_id not in STAGE_IDS:
+            return JsonResponse({'error': 'Unsupported production stage.'}, status=400)
+        at = timezone.now()
+        is_applicable = stage_id != 'project_cost_assumptions'
+        tools = []
+        tool_rows = ProductionTool.objects.filter(is_active=True, provider__status='active').select_related(
+            'provider', 'offering').prefetch_related('offering__specialties')
+        for tool in tool_rows:
+            if stage_id not in tool.production_stages or calculator_type not in tool.calculator_types:
+                continue
+            prices = _effective(ProductionToolPricing.objects.filter(tool=tool).select_related('subscription_plan'), at)
+            tools.append({'id': str(tool.pk), 'name': tool.name, 'provider': tool.provider.name,
+                'provider_id': str(tool.provider_id), 'offering_id': str(tool.offering_id) if tool.offering_id else None,
+                'offering_name': tool.offering.name if tool.offering_id else None,
+                'specialties': list(tool.offering.specialties.filter(is_active=True).values_list('slug', flat=True)) if tool.offering_id else [],
+                'activities': tool.activities, 'production_stages': tool.production_stages,
+                'calculator_types': tool.calculator_types,
+                'pricing_status': ('missing' if not prices else
+                    'verified' if all(price.verification_status == 'officially_documented' for price in prices) else 'partially_verified'),
+                'verification_status': ('officially_documented' if prices and all(
+                    price.verification_status == 'officially_documented' for price in prices) else
+                    'partially_verified' if prices else 'unverified'),
+                'pricing': [_tool_price_snapshot(price) for price in prices]})
+        models = []
+        model_rows = VideoModel.objects.filter(status=VideoModel.Status.ACTIVE, provider__status='active').select_related(
+            'provider').prefetch_related('workflows', 'offerings__access_routes')
+        for model in model_rows:
+            if stage_id not in model.production_stages or calculator_type not in model.calculator_types:
+                continue
+            prices = _effective(ModelPricing.objects.filter(video_model=model), at)
+            models.append({'id': str(model.pk), 'name': model.name, 'version': model.version,
+                'provider': model.provider.name, 'provider_slug': model.provider.slug, 'slug': model.slug,
+                'verification_status': model.verification_status, 'production_stages': model.production_stages,
+                'calculator_types': model.calculator_types,
+                'workflows': [{'slug': workflow.slug, 'name': workflow.name} for workflow in model.workflows.filter(is_active=True)],
+                'routes': [{'id': str(route.pk), 'name': route.name, 'offering': route.offering.name,
+                    'provider': route.offering.provider.name, 'provider_id': str(route.offering.provider_id),
+                    'offering_id': str(route.offering_id),
+                    'specialties': list(route.offering.specialties.filter(is_active=True).values_list('slug', flat=True)),
+                    'route_type': route.route_type,
+                    'pricing_method': route.pricing_method,
+                    'subscription_plan': ({'id': str(route.subscription_plan_id), 'name': route.subscription_plan.name,
+                        'period': route.subscription_plan.period, 'subscription_price': str(route.subscription_plan.subscription_price),
+                        'currency': route.subscription_plan.currency,
+                        'included_quantity': str(route.subscription_plan.included_quantity) if route.subscription_plan.included_quantity is not None else None,
+                        'included_unit': route.subscription_plan.included_unit or None,
+                        'allowance_numeric': route.subscription_plan.included_quantity is not None}
+                        if route.subscription_plan_id and route.subscription_plan.is_effective(at) else None)}
+                    for route in model.access_routes.filter(is_active=True,
+                    offering__is_active=True, offering__provider__status='active').select_related(
+                        'offering__provider', 'subscription_plan')],
+                'provider_id': str(model.provider_id),
+                'pricing_status': ('missing' if not prices else
+                    'verified' if model.verification_status == VideoModel.Verification.VERIFIED and all(
+                        price.verification_status == 'officially_documented' for price in prices) else 'partially_verified'),
+                'pricing': [serialize_model_pricing(price) for price in prices]})
+        return JsonResponse({'calculator_type': calculator_type, 'stage_id': stage_id,
+            'stage_name': STAGE_NAMES[stage_id], 'as_of': at.isoformat(), 'tools': tools, 'models': models,
+            'is_applicable': is_applicable,
+            'coverage_status': 'not_applicable' if not is_applicable else 'configured' if tools or models else 'missing'})
+
+
+class ImageAssetComparisonView(View):
+   """Return server-calculated, effective catalogue prices for requested image outputs."""
+
+   def post(self, request):
+       try:
+           data = json.loads(request.body.decode('utf-8'), parse_float=Decimal)
+       except (json.JSONDecodeError, UnicodeDecodeError):
+           return JsonResponse({'error': 'Invalid image-asset comparison request.'}, status=400)
+       allowed = {'quantity', 'variations', 'sourcing_method', 'quality', 'resolution',
+                  'aspect_ratio', 'output_currency', 'estimated_tokens_per_output'}
+       if not isinstance(data, dict) or set(data) - allowed or 'quantity' not in data:
+           return JsonResponse({'error': 'Provide quantity and only supported image-asset comparison fields.'}, status=400)
+       try:
+           result = compare_visual_asset_options(**data)
+       except (TypeError, ValueError) as exc:
+           return JsonResponse({'error': str(exc)}, status=400)
+       return JsonResponse(result)
+
+
+class ScriptWritingComparisonView(View):
+    """Compare every active script model/route using server-owned catalogue rates."""
+
+    def post(self, request):
+        try:
+            data = json.loads(request.body.decode('utf-8'), parse_float=Decimal, parse_int=int)
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            return JsonResponse({'error': 'Invalid JSON payload.'}, status=400)
+        if not isinstance(data, dict) or set(data) - {
+                'script', 'requested_changes', 'production_requirements', 'revision_rounds'}:
+            return JsonResponse({'error': 'Script comparison requires supported script and production inputs.'}, status=400)
+        script = data.get('script', '')
+        changes = data.get('requested_changes', '')
+        requirements = data.get('production_requirements', {})
+        rounds = data.get('revision_rounds', 0)
+        allowed_requirement_groups = {'characters', 'scenes', 'voices', 'assets', 'audio'}
+        if not isinstance(script, str) or len(script) > 50000:
+            return JsonResponse({'error': 'script must be text of at most 50,000 characters.'}, status=400)
+        if not isinstance(changes, str) or len(changes) > 4000:
+            return JsonResponse({'error': 'requested_changes must be text of at most 4,000 characters.'}, status=400)
+        if (not isinstance(requirements, dict) or len(requirements) > 5 or
+                set(requirements) - allowed_requirement_groups):
+            return JsonResponse({'error': 'production_requirements must contain supported requirement lists.'}, status=400)
+        if any(not isinstance(value, list) or len(value) > 100 for value in requirements.values()):
+            return JsonResponse({'error': 'Each production requirement must be a list of no more than 100 items.'}, status=400)
+        if isinstance(rounds, bool) or not isinstance(rounds, int) or not 0 <= rounds <= 100:
+            return JsonResponse({'error': 'revision_rounds must be a whole number from 0 to 100.'}, status=400)
+        try:
+            from apps.pricing.scriptwriting import compare_scriptwriting_options
+            result = compare_scriptwriting_options(script=script, requested_changes=changes,
+                production_requirements=requirements, revision_rounds=rounds)
+        except (ValueError, TypeError) as exc:
+            return JsonResponse({'error': str(exc)}, status=400)
+        return JsonResponse(result)
 
 
 class CostEstimateView(View):
@@ -128,12 +259,22 @@ class CostEstimateView(View):
                 return JsonResponse({'error': 'not_found'}, status=404)
             if project.status != Project.Status.ACTIVE:
                 return JsonResponse({'error': 'Restore this project before saving a new estimate.'}, status=400)
+        requirements_record = None
+        if payload.get('calculator_type') == CostEstimate.CalculatorType.TALKING_FLYER and request.session.session_key:
+            requirements = TalkingFlyerProductionRequirements.objects.filter(session_key=request.session.session_key)
+            if request.user.is_authenticated:
+                requirements = requirements.filter(Q(owner=request.user) | Q(owner__isnull=True))
+            else:
+                requirements = requirements.filter(owner__isnull=True)
+            requirements_record = requirements.first()
         try:
             result, estimate = estimate_production_cost(
                 payload,
                 save_snapshot=project is not None,
                 owner=request.user if project else None,
                 project=project,
+                talking_flyer_requirements=requirements_record,
+                requirements_owner=request.user if request.user.is_authenticated else None,
             )
         except (ValueError, TypeError, KeyError, ValidationError) as exc:
             message = exc.messages if isinstance(exc, ValidationError) else str(exc)

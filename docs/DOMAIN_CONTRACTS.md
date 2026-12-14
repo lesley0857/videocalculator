@@ -738,3 +738,29 @@ that implements the product catalogue.
 > **Decision required (see §Unresolved Decisions in README):** Confirm whether
 > the product slugs above match your planned product naming before Task 003.
 
+## Shared production workflow and costing
+
+Talking Flyer and Video Generation use the same optional `production_stages`
+estimate input. The six stable stage IDs are `script_creative_development`,
+`image_visual_assets`, `voice_audio_production`,
+`video_generation_animation`, `editing_finishing`, and
+`project_cost_assumptions`. Each stage records `selection_mode` (`tool`,
+`manual`, or `skip`), labour (`none`, `hours_rate`, or `fixed`), and user-entered
+expenses in the estimate output currency. Catalogue model, operation, tool, and
+overhead lines carry a stage ID and their resolved pricing snapshots are copied
+into the stage breakdown. A stage assigned a catalogue line must use `tool`
+mode; a tool stage without a priced line makes the estimate incomplete.
+
+`contingency` accepts `none`, `percentage`, or `fixed`. A percentage is applied
+once to direct production cost before contingency; fixed contingency is added
+once. `selling_price_method` accepts `none`, `markup`, `target_margin`, or
+`fixed_price`, with `selling_price_value` supplying the relevant percentage or
+amount. Profit can be negative when a fixed selling price is below cost.
+
+Stage labour and expenses are direct user-entered costs in the estimate currency.
+The result preserves them alongside the source catalogue lines in the immutable
+estimate input/result snapshot. `cash_expenditure` reports expected cash outlay;
+`allocated_subscription_cost` reports the economic share of subscriptions used
+for this project, so the two figures can differ. Omitting `production_stages`
+keeps older requests valid and generates default stage rows for the saved result.
+

@@ -1,6 +1,6 @@
 import re
 import uuid
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 
 from django.core.exceptions import ValidationError
 from django.db import models
@@ -8,6 +8,11 @@ from django.db.models import F, Q
 from django.utils import timezone
 
 from apps.video_registry.models import AccessRoute, Provider, ProviderOffering, Specialty, VideoModel, Workflow
+
+
+def default_calculator_types():
+    return ['talking_flyer', 'video_generation']
+from apps.pricing.formulae import validate_formula_spec
 
 
 class PricingEvidenceFields(models.Model):
@@ -41,6 +46,11 @@ def validate_currency(value: str) -> None:
 
 
 class EffectivePricingRecord(PricingEvidenceFields):
+    class RecordKind(models.TextChoices):
+        STANDARD = 'standard', 'Standard price'
+        PROMOTIONAL = 'promotional', 'Promotional price'
+        CUSTOM = 'custom', 'Custom price'
+
     class FailedAttemptBilling(models.TextChoices):
         BILLABLE = 'billable', 'Failed attempts billed'
         FREE = 'free', 'Failed attempts free'
@@ -52,6 +62,8 @@ class EffectivePricingRecord(PricingEvidenceFields):
     effective_until = models.DateTimeField(null=True, blank=True)
     is_active = models.BooleanField(default=True)
     failed_attempt_billing = models.CharField(max_length=10, choices=FailedAttemptBilling.choices, default=FailedAttemptBilling.UNKNOWN)
+    record_kind = models.CharField(max_length=16, choices=RecordKind.choices, default=RecordKind.STANDARD)
+    promotion_label = models.CharField(max_length=160, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -68,6 +80,8 @@ class EffectivePricingRecord(PricingEvidenceFields):
         validate_currency(self.currency)
         if self.effective_until and self.effective_until <= self.effective_from:
             raise ValidationError({'effective_until': 'Effective end must be later than effective start.'})
+        if self.record_kind == self.RecordKind.PROMOTIONAL and (not self.promotion_label or not self.effective_until):
+            raise ValidationError('Promotional pricing requires a label and an explicit end date.')
 
     def validate_immutable(self, fields):
         if not self.pk:
@@ -87,44 +101,60 @@ class ModelPricing(EffectivePricingRecord):
         PER_SECOND = 'per_second', 'Per generated second'
         CREDITS_GENERATION = 'credits_per_generation', 'Credits per generation'
         CREDITS_SECOND = 'credits_per_second', 'Credits per second'
+        FORMULA = 'formula', 'Structured formula'
 
     class Unit(models.TextChoices):
         GENERATION = 'generation', 'Generation'
         SECOND = 'second', 'Second'
+        FORMULA = 'formula', 'Formula components'
 
     video_model = models.ForeignKey(VideoModel, on_delete=models.PROTECT, related_name='pricing_records')
     workflow = models.ForeignKey(Workflow, on_delete=models.PROTECT, null=True, blank=True, related_name='model_pricing_records')
     access_route = models.ForeignKey(AccessRoute, on_delete=models.PROTECT, null=True, blank=True, related_name='model_pricing_records')
     method = models.CharField(max_length=30, choices=Method.choices)
-    rate = models.DecimalField(max_digits=18, decimal_places=8)
+    rate = models.DecimalField(max_digits=18, decimal_places=8, null=True, blank=True)
     unit = models.CharField(max_length=20, choices=Unit.choices)
     minimum_billable_seconds = models.DecimalField(max_digits=10, decimal_places=3, null=True, blank=True)
     billing_increment_seconds = models.DecimalField(max_digits=10, decimal_places=3, null=True, blank=True)
     configuration = models.JSONField(default=dict, blank=True, help_text='Exact configuration scope, e.g. resolution/audio mode. Empty means configuration-independent.')
+    formula_spec = models.JSONField(null=True, blank=True, help_text='Versioned, validated component formula. Formula component rates use this record currency.')
 
     class Meta(EffectivePricingRecord.Meta):
         constraints = EffectivePricingRecord.Meta.constraints + [
-            models.CheckConstraint(condition=Q(rate__gte=0), name='pricing_rate_nonnegative'),
-            models.UniqueConstraint(fields=('video_model', 'workflow', 'method', 'configuration', 'effective_from'), condition=Q(access_route__isnull=True), name='unique_model_price_config_start'),
-            models.UniqueConstraint(fields=('video_model', 'workflow', 'access_route', 'method', 'configuration', 'effective_from'), condition=Q(access_route__isnull=False), name='unique_model_price_route_start'),
+            models.CheckConstraint(condition=Q(rate__isnull=True) | Q(rate__gte=0), name='pricing_rate_nonnegative'),
+            models.UniqueConstraint(fields=('video_model', 'workflow', 'method', 'configuration', 'record_kind', 'effective_from'), condition=Q(access_route__isnull=True), name='unique_model_price_config_start'),
+            models.UniqueConstraint(fields=('video_model', 'workflow', 'access_route', 'method', 'configuration', 'record_kind', 'effective_from'), condition=Q(access_route__isnull=False), name='unique_model_price_route_start'),
         ]
         indexes = [models.Index(fields=('video_model', 'workflow', 'method', 'is_active'))]
 
     def clean(self):
         super().clean()
+        formula = self.method == self.Method.FORMULA
+        if formula:
+            if self.rate is not None or self.unit != self.Unit.FORMULA or not self.formula_spec:
+                raise ValidationError('Structured formula prices require formula unit/spec and no scalar rate.')
+            try:
+                normalized_formula = validate_formula_spec(self.formula_spec)
+            except ValueError as exc:
+                raise ValidationError({'formula_spec': str(exc)}) from exc
+            self.formula_spec = normalized_formula
+            if self.minimum_billable_seconds is not None or self.billing_increment_seconds is not None:
+                raise ValidationError('Structured formula prices must define minimums and increments in formula_spec components.')
+        elif self.rate is None or self.formula_spec is not None:
+            raise ValidationError('Legacy model prices require a scalar rate and cannot include formula_spec.')
         if not isinstance(self.configuration, dict):
             raise ValidationError({'configuration': 'Configuration scope must be a JSON object.'})
         if any(not isinstance(key, str) or not isinstance(value, (str, int, bool, Decimal)) for key, value in self.configuration.items()):
             raise ValidationError({'configuration': 'Configuration keys must be strings and values must be scalar.'})
         credits = self.method in (self.Method.CREDITS_GENERATION, self.Method.CREDITS_SECOND)
         expected_unit = self.Unit.SECOND if self.method in (self.Method.PER_SECOND, self.Method.CREDITS_SECOND) else self.Unit.GENERATION
-        if self.method and self.unit != expected_unit:
+        if self.method and not formula and self.unit != expected_unit:
             raise ValidationError({'unit': f'{self.get_method_display()} pricing requires unit {expected_unit}.'})
-        if self.rate is not None and self.rate <= 0:
+        if not formula and self.rate is not None and self.rate <= 0:
             raise ValidationError({'rate': 'Pricing rates must be greater than zero.'})
         if credits and self.currency != 'CRD':
             raise ValidationError({'currency': 'Credit rates use the CRD denomination, not a fiat currency.'})
-        if not credits and self.currency == 'CRD':
+        if not credits and not formula and self.currency == 'CRD':
             raise ValidationError({'currency': 'Monetary rates require a fiat currency.'})
         for field in ('minimum_billable_seconds', 'billing_increment_seconds'):
             value = getattr(self, field)
@@ -134,12 +164,15 @@ class ModelPricing(EffectivePricingRecord):
             # A missing increment means exact per-second billing.
             pass
         if self.access_route_id and self.video_model_id:
-            if self.access_route.offering.provider_id != self.video_model.provider_id:
-                raise ValidationError({'access_route': 'Access route must belong to the model provider.'})
             if not self.video_model.offerings.filter(pk=self.access_route.offering_id).exists() or not self.access_route.video_models.filter(pk=self.video_model_id).exists():
                 raise ValidationError({'access_route': 'Access route must be explicitly associated with this model version.'})
-        self._validate_no_overlap(('video_model', 'workflow', 'access_route', 'method', 'configuration'))
-        self.validate_immutable(('video_model_id', 'workflow_id', 'access_route_id', 'method', 'configuration', 'rate', 'unit', 'currency', 'effective_from', 'minimum_billable_seconds', 'billing_increment_seconds'))
+            if self.access_route.offering.provider_id != self.video_model.provider_id and (
+                self.access_route.route_type != AccessRoute.RouteType.API or
+                self.access_route.offering.offering_type != ProviderOffering.OfferingType.API
+            ):
+                raise ValidationError({'access_route': 'Cross-provider model access requires a registered API offering and API route.'})
+        self._validate_no_overlap(('video_model', 'workflow', 'access_route', 'method', 'configuration', 'record_kind'))
+        self.validate_immutable(('video_model_id', 'workflow_id', 'access_route_id', 'method', 'configuration', 'rate', 'unit', 'currency', 'effective_from', 'minimum_billable_seconds', 'billing_increment_seconds', 'formula_spec', 'record_kind', 'promotion_label'))
 
     def _validate_no_overlap(self, scope_fields):
         if not self.is_active:
@@ -180,6 +213,8 @@ class ProductionTool(models.Model):
     slug = models.SlugField(max_length=180, unique=True)
     kind = models.CharField(max_length=24, choices=Kind.choices)
     activities = models.JSONField(default=list, help_text='Activities covered by this tool, e.g. concept, script, prompts, visual_assets.')
+    production_stages = models.JSONField(default=list, blank=True, help_text='Shared production stage IDs where this tool is applicable.')
+    calculator_types = models.JSONField(default=default_calculator_types, help_text='Calculator experiences where this tool can be selected.')
     description = models.TextField(blank=True)
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -190,9 +225,21 @@ class ProductionTool(models.Model):
 
     def clean(self):
         super().clean()
-        allowed = {'concept', 'script', 'prompts', 'visual_assets', 'voice_narration', 'voice_replacement', 'editing', 'finishing'}
+        allowed = {'concept', 'script', 'prompts', 'visual_assets', 'image_generation', 'voice_narration',
+                   'voice_replacement', 'music', 'sound_effects', 'transcription', 'dubbing', 'video_generation',
+                   'editing', 'captions', 'subtitles', 'color_correction', 'upscaling', 'stock_assets', 'finishing'}
         if not isinstance(self.activities, list) or any(item not in allowed for item in self.activities):
             raise ValidationError({'activities': 'Choose one or more supported production activities.'})
+        valid_stages = {'script_creative_development', 'image_visual_assets', 'voice_audio_production',
+                        'video_generation_animation', 'editing_finishing', 'project_cost_assumptions'}
+        if (not isinstance(self.production_stages, list) or any(not isinstance(stage, str) for stage in self.production_stages)
+                or len(self.production_stages) != len(set(self.production_stages)) or set(self.production_stages) - valid_stages):
+            raise ValidationError({'production_stages': 'Use unique supported production stage IDs.'})
+        valid_calculators = {'talking_flyer', 'video_generation'}
+        if (not isinstance(self.calculator_types, list) or any(not isinstance(value, str) for value in self.calculator_types)
+                or not self.calculator_types or len(self.calculator_types) != len(set(self.calculator_types))
+                or set(self.calculator_types) - valid_calculators):
+            raise ValidationError({'calculator_types': 'Choose one or more supported calculator types.'})
         if self.offering_id and self.provider_id and self.offering.provider_id != self.provider_id:
             raise ValidationError({'offering': 'Production tool offering must belong to its provider.'})
 
@@ -292,9 +339,11 @@ class ProductionToolPricing(PricingEvidenceFields):
 class ProductionOverheadPricing(PricingEvidenceFields):
     class Category(models.TextChoices):
         ELECTRICITY = 'electricity', 'Electricity'
+        FUEL = 'generator_fuel', 'Generator fuel'
         INTERNET = 'internet_data', 'Internet and data'
         LABOUR = 'labour', 'Labour and professional time'
         EQUIPMENT = 'equipment', 'Equipment and hardware usage/depreciation'
+        TRANSPORT = 'transportation', 'Transportation'
         SOFTWARE = 'software_tools', 'Software subscriptions and production tools'
         STOCK = 'stock_assets', 'Stock assets, graphics, fonts and licensed materials'
         MUSIC = 'music_licensing', 'Music and sound-effect licensing'
@@ -303,6 +352,7 @@ class ProductionOverheadPricing(PricingEvidenceFields):
         FX = 'fx_charges', 'Foreign exchange and conversion charges'
         TAX = 'taxes_duties', 'Taxes and applicable duties'
         OTHER = 'other', 'Other production expenses'
+        CUSTOM = 'custom', 'Custom expense'
 
     class Method(models.TextChoices):
         FIXED_PROJECT = 'fixed_project', 'Fixed amount per project'
@@ -388,8 +438,8 @@ class CreditPackage(EffectivePricingRecord):
             raise ValidationError({'credit_quantity': 'Credit quantity must be positive.'})
         if self.price is not None and self.price <= 0:
             raise ValidationError({'price': 'Package price must be positive.'})
-        self._validate_no_overlap(('provider', 'name'))
-        self.validate_immutable(('provider_id', 'name', 'credit_quantity', 'price', 'currency', 'effective_from'))
+        self._validate_no_overlap(('provider', 'name', 'record_kind'))
+        self.validate_immutable(('provider_id', 'name', 'credit_quantity', 'price', 'currency', 'effective_from', 'record_kind', 'promotion_label'))
 
     def _validate_no_overlap(self, scope_fields):
         if not self.is_active:
@@ -427,6 +477,7 @@ class SubscriptionPlan(EffectivePricingRecord):
     included_credits = models.DecimalField(max_digits=18, decimal_places=4, null=True, blank=True)
     additional_credit_quantity = models.DecimalField(max_digits=18, decimal_places=4, null=True, blank=True)
     additional_credit_price = models.DecimalField(max_digits=18, decimal_places=8, null=True, blank=True)
+    terms = models.JSONField(default=dict, blank=True, help_text='Structured plan allowances, rollover/expiry, seats, usage rules, and commercial-use terms.')
     included_quantity = models.DecimalField(max_digits=18, decimal_places=4, null=True, blank=True)
     included_unit = models.CharField(max_length=40, blank=True)
     specialties = models.ManyToManyField(Specialty, related_name='subscription_plans', blank=True)
@@ -457,6 +508,34 @@ class SubscriptionPlan(EffectivePricingRecord):
             raise ValidationError({'expected_monthly_hours': 'Expected monthly hours must be greater than zero.'})
         if self.currency == 'CRD':
             raise ValidationError({'currency': 'Subscription price must use a fiat currency.'})
+        if not isinstance(self.terms, dict):
+            raise ValidationError({'terms': 'Subscription terms must be a JSON object.'})
+        allowed_terms = {'credit_rollover', 'credit_expiry_days', 'seat_limit', 'concurrency_limit', 'commercial_use', 'usage_restrictions', 'operation_credit_costs'}
+        if set(self.terms) - allowed_terms:
+            raise ValidationError({'terms': 'Subscription terms contain unsupported fields.'})
+        for key in ('seat_limit', 'concurrency_limit', 'credit_expiry_days'):
+            value = self.terms.get(key)
+            if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value <= 0):
+                raise ValidationError({'terms': f'{key} must be a positive integer when supplied.'})
+        rollover = self.terms.get('credit_rollover', False)
+        if not isinstance(rollover, bool):
+            raise ValidationError({'terms': 'credit_rollover must be a boolean.'})
+        commercial_use = self.terms.get('commercial_use', 'unknown')
+        if commercial_use not in ('permitted', 'prohibited', 'unknown', 'conditional'):
+            raise ValidationError({'terms': 'commercial_use must be permitted, prohibited, unknown, or conditional.'})
+        restrictions = self.terms.get('usage_restrictions', [])
+        if not isinstance(restrictions, list) or any(not isinstance(item, str) or len(item) > 240 for item in restrictions):
+            raise ValidationError({'terms': 'usage_restrictions must be a list of short text items.'})
+        credit_costs = self.terms.get('operation_credit_costs', [])
+        if not isinstance(credit_costs, list) or any(not isinstance(item, dict) or not isinstance(item.get('operation_key'), str) or not isinstance(item.get('credits'), str) for item in credit_costs):
+            raise ValidationError({'terms': 'operation_credit_costs must list operation_key and decimal-safe credits.'})
+        for item in credit_costs:
+            try:
+                amount = Decimal(item['credits'])
+            except (InvalidOperation, TypeError, ValueError):
+                raise ValidationError({'terms': 'operation credit costs must be valid decimals.'})
+            if amount <= 0 or not amount.is_finite():
+                raise ValidationError({'terms': 'operation credit costs must be positive finite decimals.'})
         if self.period == self.Period.CUSTOM and not self.period_days:
             raise ValidationError({'period_days': 'Custom periods require a positive duration in days.'})
         if bool(self.additional_credit_quantity) != bool(self.additional_credit_price):
@@ -464,7 +543,7 @@ class SubscriptionPlan(EffectivePricingRecord):
         if self.subscription_price is not None and self.subscription_price < 0:
             raise ValidationError({'subscription_price': 'Subscription price cannot be negative.'})
         self._validate_plan_overlap()
-        self.validate_immutable(('provider_id', 'name', 'period', 'period_days', 'subscription_price', 'included_credits', 'additional_credit_quantity', 'additional_credit_price', 'currency', 'effective_from'))
+        self.validate_immutable(('provider_id', 'name', 'period', 'period_days', 'subscription_price', 'included_credits', 'additional_credit_quantity', 'additional_credit_price', 'currency', 'effective_from', 'record_kind', 'promotion_label', 'terms'))
         if self.pk:
             previous = type(self).objects.filter(pk=self.pk).values('provider_offering_id', 'slug').first()
             if previous and previous['provider_offering_id'] and previous['provider_offering_id'] != self.provider_offering_id:
@@ -475,7 +554,7 @@ class SubscriptionPlan(EffectivePricingRecord):
     def _validate_plan_overlap(self):
         if not self.is_active:
             return
-        qs = type(self).objects.filter(provider=self.provider, name=self.name, is_active=True).exclude(pk=self.pk)
+        qs = type(self).objects.filter(provider=self.provider, name=self.name, record_kind=self.record_kind, is_active=True).exclude(pk=self.pk)
         if self.effective_until is not None:
             qs = qs.filter(effective_from__lt=self.effective_until)
         if qs.filter(Q(effective_until__isnull=True) | Q(effective_until__gt=self.effective_from)).exists():
@@ -503,7 +582,7 @@ class OperationPricing(EffectivePricingRecord):
     unit = models.CharField(max_length=30, default='operation')
 
     class Meta(EffectivePricingRecord.Meta):
-        constraints = EffectivePricingRecord.Meta.constraints + [models.CheckConstraint(condition=Q(rate__gt=0), name='operation_rate_positive'), models.UniqueConstraint(fields=('operation_key', 'provider', 'effective_from'), name='unique_operation_pricing_start')]
+        constraints = EffectivePricingRecord.Meta.constraints + [models.CheckConstraint(condition=Q(rate__gt=0), name='operation_rate_positive'), models.UniqueConstraint(fields=('operation_key', 'provider', 'record_kind', 'effective_from'), name='unique_operation_pricing_start')]
         indexes = [models.Index(fields=('operation_key', 'provider', 'is_active'))]
 
     def clean(self):
@@ -513,12 +592,12 @@ class OperationPricing(EffectivePricingRecord):
         if self.currency == 'CRD':
             raise ValidationError({'currency': 'Operation prices must be monetary. Use model credit pricing for credit-denominated generation.'})
         if self.is_active:
-            qs = type(self).objects.filter(operation_key=self.operation_key, provider=self.provider, is_active=True).exclude(pk=self.pk)
+            qs = type(self).objects.filter(operation_key=self.operation_key, provider=self.provider, record_kind=self.record_kind, is_active=True).exclude(pk=self.pk)
             if self.effective_until is not None:
                 qs = qs.filter(effective_from__lt=self.effective_until)
             if qs.filter(Q(effective_until__isnull=True) | Q(effective_until__gt=self.effective_from)).exists():
                 raise ValidationError('Active operation pricing periods for this operation/provider cannot overlap.')
-        self.validate_immutable(('operation_key', 'provider_id', 'label', 'method', 'rate', 'unit', 'currency', 'effective_from'))
+        self.validate_immutable(('operation_key', 'provider_id', 'label', 'method', 'rate', 'unit', 'currency', 'effective_from', 'record_kind', 'promotion_label'))
 
     def save(self, *args, **kwargs):
         self.full_clean()

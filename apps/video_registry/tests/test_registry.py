@@ -9,6 +9,7 @@ from apps.video_registry.models import (AccessRoute, Capability, CapabilityRevis
     Provider, ProviderOffering, Specialty, VideoModel, Workflow)
 from apps.video_registry.services import (filter_models, get_active_providers, get_model,
     validate_model_configuration)
+from apps.pricing.models import ProductionTool
 
 
 class RegistryDataTests(TestCase):
@@ -84,6 +85,24 @@ class RegistryDataTests(TestCase):
         offering.is_active = False
         offering.save()
         self.assertEqual(self.client.get(reverse('video_registry:specialty-providers', args=[specialty.slug])).json()['results'], [])
+
+    def test_music_specialty_includes_only_providers_and_offerings_with_mapped_audio_tools(self):
+        provider = Provider.objects.create(name='Audio Provider', slug='audio-provider')
+        voice = Specialty.objects.get(slug='voice-narration')
+        provider.specialties.add(voice)
+        mapped = ProviderOffering.objects.create(provider=provider, name='Audio API', slug='audio-api', offering_type='api')
+        mapped.specialties.add(voice)
+        unrelated = ProviderOffering.objects.create(provider=provider, name='Unrelated Product', slug='unrelated-product')
+        ProductionTool.objects.create(provider=provider, offering=mapped, name='Music maker', slug='music-maker',
+            kind=ProductionTool.Kind.METERED_SERVICE, activities=['music'],
+            production_stages=['voice_audio_production'])
+        music = Specialty.objects.get(slug='music-sound-effects')
+        providers = self.client.get(reverse('video_registry:specialty-providers', args=[music.slug])).json()['results']
+        self.assertEqual([row['slug'] for row in providers], ['audio-provider'])
+        offerings = self.client.get(reverse('video_registry:offering-list'), {
+            'specialty': music.slug, 'provider': provider.slug}).json()['results']
+        self.assertEqual([row['id'] for row in offerings], [str(mapped.pk)])
+        self.assertNotIn(str(unrelated.pk), [row['id'] for row in offerings])
 
     def test_evidence_requires_same_model_and_official_source(self):
         capability = Capability.objects.create(model=self.model, key='speech', label='Speech')

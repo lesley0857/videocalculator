@@ -32,8 +32,20 @@ def providers_for_specialty(specialty_slug):
     specialty = Specialty.objects.filter(slug=specialty_slug, is_active=True).first()
     if specialty is None:
         raise ValueError('Unknown or inactive specialty.')
-    return list(Provider.objects.filter(status=Provider.Status.ACTIVE, specialties=specialty,
-        offerings__is_active=True, offerings__specialties=specialty).distinct().order_by('name'))
+    # Audio production tools can be stage-mapped to music/sound while their
+    # provider's canonical specialty remains voice/narration. Include those
+    # tool-backed providers in the specialty cascade without duplicating data.
+    mapped_tool_providers = Provider.objects.none()
+    if specialty_slug == 'music-sound-effects':
+        from apps.pricing.models import ProductionTool
+        tool_provider_ids = [tool.provider_id for tool in ProductionTool.objects.filter(
+            is_active=True, provider__status=Provider.Status.ACTIVE, offering__is_active=True).select_related('provider')
+            if 'talking_flyer' in tool.calculator_types and
+            (('music' in tool.activities) or ('sound_effects' in tool.activities))]
+        mapped_tool_providers = Provider.objects.filter(pk__in=tool_provider_ids)
+    canonical = Provider.objects.filter(status=Provider.Status.ACTIVE, specialties=specialty,
+        offerings__is_active=True, offerings__specialties=specialty)
+    return list((canonical | mapped_tool_providers).distinct().order_by('name'))
 
 
 def offerings_for_selection(*, specialty_slug, provider_slug):
@@ -41,21 +53,58 @@ def offerings_for_selection(*, specialty_slug, provider_slug):
     provider = Provider.objects.filter(slug=provider_slug, status=Provider.Status.ACTIVE).first()
     if specialty is None or provider is None:
         raise ValueError('Unknown or inactive specialty or provider.')
-    if not provider.specialties.filter(pk=specialty.pk).exists():
+    if not provider.specialties.filter(pk=specialty.pk).exists() and not _provider_has_specialty_tool(provider, specialty_slug):
         return []
-    return list(ProviderOffering.objects.filter(provider=provider, is_active=True, specialties=specialty).order_by('name'))
+    offerings = ProviderOffering.objects.filter(provider=provider, is_active=True, specialties=specialty)
+    if specialty_slug == 'music-sound-effects':
+        from apps.pricing.models import ProductionTool
+        tool_offering_ids = [tool.offering_id for tool in ProductionTool.objects.filter(
+            provider=provider, is_active=True, offering__is_active=True).select_related('offering')
+            if 'talking_flyer' in tool.calculator_types and
+            (('music' in tool.activities) or ('sound_effects' in tool.activities))]
+        offerings = offerings | ProviderOffering.objects.filter(pk__in=tool_offering_ids)
+    return list(offerings.distinct().order_by('name'))
 
 
-def plans_for_selection(*, specialty_slug, offering_id, at=None):
+def _provider_has_specialty_tool(provider, specialty_slug):
+    if specialty_slug != 'music-sound-effects':
+        return False
+    from apps.pricing.models import ProductionTool
+    return any('talking_flyer' in tool.calculator_types and
+        ('music' in tool.activities or 'sound_effects' in tool.activities)
+        for tool in ProductionTool.objects.filter(provider=provider, is_active=True,
+            offering__is_active=True, offering__provider__status=Provider.Status.ACTIVE))
+
+
+def _offering_is_eligible(offering, specialty):
+    if offering.specialties.filter(pk=specialty.pk).exists():
+        return True
+    if specialty.slug != 'music-sound-effects':
+        return False
+    return any('talking_flyer' in tool.calculator_types and
+        ('music' in tool.activities or 'sound_effects' in tool.activities)
+        for tool in offering.production_tools.filter(is_active=True))
+
+
+def plans_for_selection(*, specialty_slug, offering_id, route_id=None, at=None):
     from apps.pricing.models import SubscriptionPlan
     specialty = Specialty.objects.filter(slug=specialty_slug, is_active=True).first()
     offering = ProviderOffering.objects.filter(pk=offering_id, is_active=True, provider__status=Provider.Status.ACTIVE).first()
     if specialty is None or offering is None:
         raise ValueError('Unknown or inactive specialty or offering.')
-    if not offering.specialties.filter(pk=specialty.pk).exists():
+    if not _offering_is_eligible(offering, specialty):
         return []
-    return list(_active_effective(SubscriptionPlan.objects.filter(provider_offering=offering).filter(
-        Q(specialties=specialty) | Q(specialties__isnull=True, provider_offering__specialties=specialty)), at).distinct().order_by('name'))
+    queryset = _active_effective(SubscriptionPlan.objects.filter(provider_offering=offering).filter(
+        Q(specialties=specialty) | Q(specialties__isnull=True, provider_offering__specialties=specialty)), at).distinct().order_by('name')
+    if route_id:
+        route = AccessRoute.objects.filter(pk=route_id, offering=offering, is_active=True).first()
+        if route is None:
+            raise ValueError('Unknown or inactive access route for the selected offering.')
+        if route.route_type != AccessRoute.RouteType.SUBSCRIPTION:
+            return []
+        if route.subscription_plan_id:
+            queryset = queryset.filter(pk=route.subscription_plan_id)
+    return list(queryset)
 
 
 def routes_for_selection(*, specialty_slug, offering_id, model_id=None):
@@ -64,7 +113,7 @@ def routes_for_selection(*, specialty_slug, offering_id, model_id=None):
     if specialty is None or offering is None:
         raise ValueError('Unknown or inactive specialty or offering.')
     queryset = AccessRoute.objects.filter(offering=offering, is_active=True)
-    if not offering.specialties.filter(pk=specialty.pk).exists():
+    if not _offering_is_eligible(offering, specialty):
         return []
     if model_id:
         queryset = queryset.filter(video_models__pk=model_id, video_models__status=VideoModel.Status.ACTIVE)
@@ -87,15 +136,20 @@ def validate_catalogue_selection(*, specialty_slug=None, provider_id=None, offer
         raise ValueError('Unknown or inactive provider.')
     if model and (model.status != VideoModel.Status.ACTIVE or model.provider.status != Provider.Status.ACTIVE):
         raise ValueError('Selected model version is inactive.')
-    if provider and model and provider.pk != model.provider_id:
-        raise ValueError('Selected model belongs to a different provider.')
     offering = ProviderOffering.objects.filter(pk=offering_id, is_active=True, provider__status=Provider.Status.ACTIVE).first() if offering_id else None
     if offering_id and offering is None:
         raise ValueError('Unknown or inactive provider offering.')
     if offering and provider and offering.provider_id != provider.pk:
         raise ValueError('Selected offering belongs to a different provider.')
-    if offering and model and (offering.provider_id != model.provider_id or not model.offerings.filter(pk=offering.pk).exists()):
-        raise ValueError('Selected offering is not associated with the selected model version.')
+    if provider and model and provider.pk != model.provider_id and not (
+        offering and offering.provider_id == provider.pk and
+        offering.offering_type == ProviderOffering.OfferingType.API and
+        model.offerings.filter(pk=offering.pk).exists()
+    ):
+        raise ValueError('Selected model belongs to a different provider and is not exposed through this API offering.')
+    if offering and model and (not model.offerings.filter(pk=offering.pk).exists() or
+        (offering.provider_id != model.provider_id and offering.offering_type != ProviderOffering.OfferingType.API)):
+        raise ValueError('Selected offering is not associated with the selected model version through a valid API route.')
     if specialty:
         if provider and not provider.specialties.filter(pk=specialty.pk).exists():
             raise ValueError('Selected provider is not associated with the specialty.')
@@ -129,7 +183,8 @@ def validate_catalogue_selection(*, specialty_slug=None, provider_id=None, offer
         raise ValueError('Selected plan does not belong to the selected access-route offering.')
     if route and specialty and not route.offering.specialties.filter(pk=specialty.pk).exists():
         raise ValueError('Selected access route is not applicable to the specialty.')
-    if route and model and (route.offering.provider_id != model.provider_id or not route.video_models.filter(pk=model.pk).exists() or not model.offerings.filter(pk=route.offering_id).exists()):
+    if route and model and (not route.video_models.filter(pk=model.pk).exists() or not model.offerings.filter(pk=route.offering_id).exists() or
+        (route.offering.provider_id != model.provider_id and route.route_type != AccessRoute.RouteType.API)):
         raise ValueError('Selected access route is not associated with the selected model version.')
     if route and plan and route.subscription_plan_id not in (None, plan.pk):
         raise ValueError('Selected plan does not match the selected access route.')
@@ -154,8 +209,14 @@ def get_model(provider_slug: str, model_slug: str, version: str | None = None) -
 
 
 def filter_models(*, workflow: str | None = None, capability: str | None = None, specialty_slug=None,
-                  provider_slug=None, offering_id=None, route_id=None) -> list[VideoModel]:
+                  provider_slug=None, offering_id=None, route_id=None, stage_id=None, calculator_type=None) -> list[VideoModel]:
     queryset = _models_queryset().filter(status=VideoModel.Status.ACTIVE, provider__status=Provider.Status.ACTIVE)
+    valid_stages = {'script_creative_development', 'image_visual_assets', 'voice_audio_production',
+                    'video_generation_animation', 'editing_finishing', 'project_cost_assumptions'}
+    if stage_id and stage_id not in valid_stages:
+        raise ValueError('Invalid production stage filter.')
+    if calculator_type and calculator_type not in {'talking_flyer', 'video_generation'}:
+        raise ValueError('Invalid calculator type filter.')
     if workflow:
         if not Workflow.objects.filter(slug=workflow, is_active=True).exists():
             raise ValueError('Invalid workflow filter.')
@@ -173,7 +234,7 @@ def filter_models(*, workflow: str | None = None, capability: str | None = None,
     if provider_slug:
         if not Provider.objects.filter(slug=provider_slug, status=Provider.Status.ACTIVE).exists():
             raise ValueError('Invalid or inactive provider filter.')
-        queryset = queryset.filter(provider__slug=provider_slug)
+        queryset = queryset.filter(Q(provider__slug=provider_slug) | Q(access_routes__offering__provider__slug=provider_slug))
     if offering_id:
         try:
             offering = ProviderOffering.objects.get(pk=offering_id, is_active=True, provider__status=Provider.Status.ACTIVE)
@@ -186,7 +247,12 @@ def filter_models(*, workflow: str | None = None, capability: str | None = None,
         except (AccessRoute.DoesNotExist, ValueError):
             raise ValueError('Invalid or inactive access route filter.')
         queryset = queryset.filter(access_routes=route, offerings=route.offering)
-    return list(queryset.distinct())
+    rows = list(queryset.distinct())
+    if stage_id:
+        rows = [model for model in rows if stage_id in model.production_stages]
+    if calculator_type:
+        rows = [model for model in rows if calculator_type in model.calculator_types]
+    return rows
 
 
 def models_for_provider(provider: Provider) -> list[VideoModel]:
@@ -349,6 +415,8 @@ def serialize_model(model: VideoModel, *, include_capabilities: bool = True) -> 
         'retirement_date': model.retirement_date.isoformat() if model.retirement_date else None,
         'status': model.status,
         'verification_status': model.verification_status,
+        'production_stages': model.production_stages,
+        'calculator_types': model.calculator_types,
         'workflows': [{'name': item.name, 'slug': item.slug} for item in model.workflows.all() if item.is_active],
         'evidence': _evidence_data(model.evidence),
     }
